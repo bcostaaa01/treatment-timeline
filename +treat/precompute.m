@@ -1,6 +1,6 @@
 function precompute(part)
 %PRECOMPUTE Run the treatment scenario once without graphics and store it for replay.
-%   treat.precompute()             both columns, then merge (about 14 minutes)
+%   treat.precompute()             both columns, then merge (about 8 minutes)
 %   treat.precompute('healthy')    one column only (to run the two in parallel)
 %   treat.precompute('depressed')
 %   treat.precompute('merge')      combine the two column files
