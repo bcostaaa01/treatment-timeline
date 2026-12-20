@@ -150,6 +150,13 @@ prevDone = 0;
 tickN = 0;
 tmr = [];
 scnOn = false;            % the scripted scenario is playing
+loopDriven = false;       % ticks come from recordLoop, not from the timer
+R = [];                   % stored scenario (treat.precompute), empty if none
+repOn = false;            % showing the stored scenario instead of simulating
+repPlaying = false;
+repT = 0;                 % replay position, simulated ms
+repLast = tic;
+repBinSteps = 1;
 scnEl = scn.el0;          % scripted leak reversal at the current step
 nextPulseS = Inf;         % simulated s of the next scripted dlPFC pulse
 nLong = round(scn.totalS * 1000 / longBinMs);
@@ -166,7 +173,7 @@ iD = find(strcmp(areaNames, 'dlPFC'), 1);
 fig = uifigure('Name', 'Two-area network: healthy vs depression-like', ...
     'Color', [1 1 1], 'Position', [40 40 1500 1000]);
 fig.DeleteFcn = @(~, ~) stopAndDeleteTimer();
-root = uigridlayout(fig, [6 1], 'RowHeight', {30, 46, '1x', 180, 36, 34}, ...
+root = uigridlayout(fig, [6 1], 'RowHeight', {30, 72, '1x', 160, 30, 34}, ...
     'Padding', [16 10 16 10], 'RowSpacing', 8, 'BackgroundColor', [1 1 1]);
 
 hdr = uigridlayout(root, [1 4], 'ColumnWidth', {'1x', 170, 170, 340}, ...
@@ -184,14 +191,30 @@ speedLbl = uilabel(hdr, 'Text', 'Simulated ms per real second: measuring', ...
     'HorizontalAlignment', 'right', 'FontSize', 12);
 speedLbl.Layout.Column = 4;
 
-tlG = uigridlayout(root, [1 2], 'ColumnWidth', {'1x', 430}, 'Padding', 0, ...
-    'ColumnSpacing', 12, 'BackgroundColor', [1 1 1]);
+tlG = uigridlayout(root, [2 2], 'RowHeight', {'1x', 24}, 'ColumnWidth', {'1x', 430}, ...
+    'Padding', 0, 'ColumnSpacing', 12, 'RowSpacing', 2, 'BackgroundColor', [1 1 1]);
 tlG.Layout.Row = 2;
 axTL = uiaxes(tlG);
+axTL.Layout.Row = 1;
 axTL.Layout.Column = 1;
 phaseLbl = uilabel(tlG, 'Text', 'Manual mode. Press "Play treatment scenario".', ...
     'FontSize', 12, 'FontWeight', 'bold', 'WordWrap', 'on');
+phaseLbl.Layout.Row = 1;
 phaseLbl.Layout.Column = 2;
+scrub = uislider(tlG, 'Limits', [0 scn.totalS], 'Value', 0, 'MajorTicks', [], ...
+    'MinorTicks', [], 'Enable', 'off', ...
+    'ValueChangingFcn', @(~, e) seekTo(e.Value * 1000, false), ...
+    'ValueChangedFcn', @(s, ~) seekTo(s.Value * 1000, false));
+scrub.Layout.Row = 2;
+scrub.Layout.Column = 1;
+spG = uigridlayout(tlG, [1 2], 'ColumnWidth', {'1x', 90}, 'Padding', 0, ...
+    'ColumnSpacing', 6, 'BackgroundColor', [1 1 1]);
+spG.Layout.Row = 2;
+spG.Layout.Column = 2;
+uilabel(spG, 'Text', 'Drag the slider to jump. Replay speed:', 'FontSize', 11, ...
+    'HorizontalAlignment', 'right');
+speedDd = uidropdown(spG, 'Items', {'1x', '2x', '5x', '10x', '20x'}, ...
+    'ItemsData', [1 2 5 10 20], 'Value', 5);
 
 main = uigridlayout(root, [5 2], 'RowHeight', {22, 160, 160, 120, 104}, ...
     'ColumnWidth', {'1x', '1x'}, 'Padding', 0, 'RowSpacing', 8, ...
@@ -261,7 +284,7 @@ for c = 1:2
         btnG.Layout.Row = 1;
         btnG.Layout.Column = [1 2];
         playBtn = uibutton(btnG, 'Text', 'Play treatment scenario', ...
-            'FontWeight', 'bold', 'ButtonPushedFcn', @(~, ~) startRun(true));
+            'FontWeight', 'bold', 'ButtonPushedFcn', @(~, ~) playScenario());
         playBtn.Layout.Column = 1;
         pauseBtn = uibutton(btnG, 'Text', 'Pause', ...
             'ButtonPushedFcn', @(~, ~) togglePause());
@@ -404,6 +427,8 @@ for a = 1:A
 end
 pulseMarks = line(axL, NaN, NaN, 'LineStyle', 'none', 'Marker', 'v', 'MarkerSize', 5, ...
     'MarkerFaceColor', areaCol(iD, :), 'MarkerEdgeColor', 'none', 'PickableParts', 'none');
+longCursor = line(axL, [0 0], [0 longYMax], 'Color', [0.1 0.1 0.1], 'LineWidth', 1.5, ...
+    'PickableParts', 'none');
 axL.XLim = [0 scn.totalS];
 axL.YLim = [0 longYMax];
 axL.Box = 'off';
@@ -439,10 +464,11 @@ end
 tmr = timer('Name', 'depression-view', 'Tag', 'app.depressionView', ...
     'ExecutionMode', 'fixedSpacing', 'Period', tickPeriod, ...
     'BusyMode', 'drop', 'TimerFcn', @(~, ~) onTick());
+loadReplay();
 startRun(false);
 if any(strcmp(varargin, 'play'))
     recChk.Value = any(strcmp(varargin, 'record'));
-    startRun(true);
+    playScenario();
 end
 
     function startRun(play)
@@ -450,6 +476,11 @@ end
         % the manual mode with the sliders.
         stopTimer();
         closeVideo();
+        loopDriven = false;
+        repOn = false;
+        repPlaying = false;
+        scrub.Enable = 'off';
+        scrub.Value = 0;
         scnOn = play;
         if play
             sld{iTau}.Value = min(max(scn.tau, info(iTau).min), info(iTau).max);
@@ -470,6 +501,7 @@ end
         pulseLog = zeros(1, 0);
         nextFrameMs = 0;
         tlCursor.XData = [0 0];
+        longCursor.XData = [0 0];
         for a = 1:A
             lineL(a).XData = NaN;
             lineL(a).YData = NaN;
@@ -508,7 +540,8 @@ end
                 openVideo();
             end
             if isempty(vid)
-                showMsg({'Scenario running.'});
+                showMsg({['Scenario running live. This takes about 15 minutes. Run treat.precompute ' ...
+                    'once to get a stored scenario that plays at any speed and can be scrubbed.']});
             else
                 showMsg({sprintf('Scenario running. Recording to runs/%s', vidName)});
             end
@@ -516,7 +549,180 @@ end
             showMsg({'Running.'});
         end
         redraw();
-        startTimer();
+        if play && ~isempty(vid)
+            recordLoop();
+        else
+            startTimer();
+        end
+    end
+
+    function loadReplay()
+        % A stored scenario is used only if it was computed with the current
+        % scenario parameters.
+        R = [];
+        f = fullfile(fileparts(fileparts(mfilename('fullpath'))), 'runs', 'scenario_replay.mat');
+        if ~isfile(f)
+            return;
+        end
+        try
+            q = load(f, 'rep');
+            if ~isequal(q.rep.sig, treat.signature(scn))
+                return;
+            end
+            R = q.rep;
+            repBinSteps = round(R.binMs / dt);
+            R.nBins = size(R.cnt{2}, 2);
+            R.g = cell(1, 2);
+            for cc = 1:2
+                R.g{cc} = zeros(G, R.nBins);
+                for gg = 1:G
+                    R.g{cc}(gg, :) = sum(R.cnt{cc}(groupIdx{gg}, :), 1);
+                end
+            end
+            per = round(longBinMs / R.binMs);
+            nL = floor(R.nBins / per);
+            R.long = zeros(A, nL);
+            for aa = 1:A
+                R.long(aa, :) = sum(reshape(R.g{2}(eGroup(aa), 1:nL * per), per, nL), 1);
+            end
+            R.longEl = R.el(per:per:nL * per);
+        catch
+            R = [];
+        end
+    end
+
+    function playScenario()
+        if isempty(R)
+            startRun(true);
+        else
+            startReplay();
+        end
+    end
+
+    function startReplay()
+        stopTimer();
+        closeVideo();
+        loopDriven = false;
+        repOn = true;
+        scnOn = true;
+        failed = false;
+        paused = false;
+        for cc = 1:2
+            C(cc).lastSpk = -Inf(N, 1);
+            C(cc).cnt = zeros(G, capRate);
+        end
+        sld{iTau}.Value = min(max(scn.tau, info(iTau).min), info(iTau).max);
+        ro{iTau}.Text = fmt(sld{iTau}.Value);
+        setSlidersEnabled(false);
+        setPulseEnabled(false);
+        scrub.Enable = 'on';
+        playBtn.Text = 'Restart scenario';
+        pauseBtn.Text = 'Pause';
+        pauseBtn.Enable = 'on';
+        nL = size(R.long, 2);
+        longCnt(:) = 0;
+        longCnt(:, 1:nL) = R.long;
+        longEl(:) = NaN;
+        longEl(1:nL) = R.longEl;
+        repT = 0;
+        repLast = tic;
+        if recChk.Value
+            openVideo();
+        end
+        if isempty(vid)
+            repPlaying = true;
+            showMsg({'Replaying the stored scenario. Drag the slider under the timeline to jump to any moment.'});
+            seekTo(0, true);
+            startTimer();
+        else
+            recordReplay();
+        end
+    end
+
+    function replayTick()
+        if ~repPlaying
+            return;
+        end
+        el = toc(repLast);
+        repLast = tic;
+        seekTo(repT + el * 1000 * speedDd.Value, true);
+        speedLbl.Text = sprintf('Replay of a stored run at %gx', speedDd.Value);
+        if repT >= scn.totalS * 1000
+            repPlaying = false;
+            pauseBtn.Text = 'Replay';
+            showMsg({'Replay finished. Drag the slider under the timeline to look at any moment.'});
+        end
+    end
+
+    function seekTo(tMs, moveSlider)
+        % Show the stored scenario at simulated time tMs by filling the same
+        % buffers the live simulation fills, then drawing as usual.
+        if ~repOn
+            return;
+        end
+        b = max(1, min(R.nBins, round(tMs / R.binMs)));
+        repT = max(0, min(tMs, scn.totalS * 1000));
+        stepCount = b * repBinSteps;
+        nF = ceil(fadeMs / R.binMs);
+        bs = max(1, b - nF + 1):b;
+        nT = ceil((traceMs + smoothMs) / R.binMs);
+        bT = max(1, b - nT + 1):b;
+        for cc = 1:2
+            fired = R.cnt{cc}(:, bs) > 0;
+            last = max(fired .* (bs * R.binMs), [], 2);
+            last(last == 0) = -Inf;
+            C(cc).lastSpk = last;
+            C(cc).cnt(:) = 0;
+            % Each bin's count goes on the bin's last step, so sums over a
+            % window of steps equal sums over the bins inside it.
+            C(cc).cnt(:, mod(bT * repBinSteps - 1, capRate) + 1) = R.g{cc}(:, bT);
+        end
+        scnEl = R.el(b);
+        pulseLog = R.pulses;
+        if moveSlider
+            scrub.Value = repT / 1000;
+        end
+        redraw();
+    end
+
+    function recordReplay()
+        % Render the stored scenario to video, one frame per videoEveryMs.
+        loopDriven = true;
+        repPlaying = false;
+        myVid = vid;
+        showMsg({sprintf('Rendering the stored scenario to runs/%s', vidName)});
+        tR = 0;
+        while isvalid(fig) && repOn && isequal(vid, myVid) && tR <= scn.totalS * 1000
+            seekTo(tR, true);
+            drawnow;
+            writeVideoFrame();
+            tR = tR + videoEveryMs;
+        end
+        if isvalid(fig) && isequal(vid, myVid)
+            closeVideo();
+            loopDriven = false;
+            pauseBtn.Text = 'Replay';
+            showMsg({sprintf('Video saved to runs/%s. Drag the slider to look at any moment.', vidName)});
+        end
+    end
+
+    function recordLoop()
+        % While recording, the ticks run from this loop on the main thread.
+        % Taking a window frame inside a timer callback froze MATLAB after a
+        % minute or two. Buttons still work: their callbacks run at drawnow.
+        loopDriven = true;
+        myVid = vid;
+        while isvalid(fig) && scnOn && ~failed && isequal(vid, myVid)
+            if paused
+                pause(0.1);
+            else
+                onTick();
+                drawnow;
+            end
+        end
+        if isvalid(fig) && (isempty(vid) || isequal(vid, myVid))
+            loopDriven = false;
+        end
     end
 
     function pulse(a)
@@ -626,6 +832,16 @@ end
 
     function onTick()
         if ~isvalid(fig) || paused || failed
+            return;
+        end
+        if repOn
+            try
+                replayTick();
+            catch err
+                stopTimer();
+                repPlaying = false;
+                showMsg({'Replay stopped by an error:', err.message});
+            end
             return;
         end
         try
@@ -780,12 +996,16 @@ end
             tS = min(tNow / 1000, scn.totalS);
             ph = scn.phaseAt(tS);
             tlCursor.XData = [tS tS];
+            longCursor.XData = [tS tS];
             phaseLbl.Text = sprintf('%s: %s.  Leak reversal %.3f mV', ...
                 scn.names{ph}, scn.notes{ph}, scnEl);
             sld{iEl}.Value = min(max(scnEl, info(iEl).min), info(iEl).max);
             ro{iEl}.Text = fmt(scnEl);
         end
         nb = min(nLong, floor(tNow / longBinMs));
+        if repOn
+            nb = find(~isnan(longEl), 1, 'last');
+        end
         if nb > 0 && any(~isnan(longEl(1:nb)))
             xb = ((1:nb) - 0.5) * longBinMs / 1000;
             for a = 1:A
@@ -802,7 +1022,7 @@ end
             drawnow limitrate;
         else
             drawnow;
-            if tNow >= nextFrameMs
+            if ~repOn && tNow >= nextFrameMs
                 writeVideoFrame();
                 nextFrameMs = nextFrameMs + videoEveryMs * max(1, ceil((tNow - nextFrameMs + 1e-9) / videoEveryMs));
             end
@@ -815,6 +1035,23 @@ end
 
     function togglePause()
         if failed
+            return;
+        end
+        if repOn
+            if repPlaying
+                repPlaying = false;
+                pauseBtn.Text = 'Replay';
+                showMsg({'Replay paused. Drag the slider to look at any moment.'});
+            else
+                if repT >= scn.totalS * 1000
+                    repT = 0;
+                end
+                repLast = tic;
+                repPlaying = true;
+                pauseBtn.Text = 'Pause';
+                showMsg({'Replaying the stored scenario.'});
+                startTimer();
+            end
             return;
         end
         if paused
@@ -875,7 +1112,7 @@ end
     end
 
     function startTimer()
-        if isempty(tmr) || ~isvalid(tmr)
+        if isempty(tmr) || ~isvalid(tmr) || loopDriven
             return;
         end
         if ~strcmp(char(tmr.Running), 'on')
