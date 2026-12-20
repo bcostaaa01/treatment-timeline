@@ -1,0 +1,6 @@
+runs/
+*.asv
+*.mex*
+.env*
+.claude/
+data/
