@@ -17,6 +17,10 @@ if ~isfile(file)
     if ~isfolder(folder)
         mkdir(folder);
     end
+    % openExample changes the current folder to its work folder. Package
+    % folders are found relative to the current folder, so put it back.
+    here = pwd;
+    restore = onCleanup(@() cd(here));
     try
         openExample('signal/GraphSignalProcessingAndBrainSignalAnalysisExample', ...
             'workDir', folder);

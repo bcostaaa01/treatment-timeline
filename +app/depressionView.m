@@ -1,6 +1,8 @@
-function fig = depressionView()
+function fig = depressionView(varargin)
 %DEPRESSIONVIEW Healthy and depression-like two-area networks side by side.
 %   fig = app.depressionView()
+%   fig = app.depressionView('play')            start the treatment scenario at once
+%   fig = app.depressionView('play', 'record')  and record it to runs/ as MP4
 %
 %   Both columns run models.twoArea with the same seed. The left column stays
 %   at the model defaults. The right column takes its controls from
@@ -35,6 +37,17 @@ rateMap = interp1(linspace(0, 1, 4), [0.97 0.97 0.96; 0.99 0.85 0.55; ...
 caption = ['Reproduces one published hypothesis (Ramirez-Mahaluf et al. 2017): ' ...
     'slower glutamate clearance keeps the vACC overactive. ' ...
     'Not a model of serotonin levels and not clinical evidence.'];
+
+% Treatment timeline (illustrative). Its parameters live in treat.scenario.
+scn = treat.scenario();
+seed = scn.seed;
+nPh = numel(scn.phaseS);
+longBinMs = 100;      % bin of the whole-scenario plot, simulated ms
+longYMax = 80;        % y axis of the whole-scenario plot, spikes/s
+videoEveryMs = 100;   % one video frame per this much simulated time
+videoFps = 10;        % with videoEveryMs = 100 the video plays at simulated speed
+phaseCol = [0.93 0.93 0.93; 0.99 0.93 0.85; 0.98 0.86 0.76; 0.87 0.93 0.98];
+footer = ['<b>' scn.disclaimer '</b><br>' caption];
 
 m = models.twoArea();
 N = m.N;
@@ -136,12 +149,25 @@ lastTickT = tic;
 prevDone = 0;
 tickN = 0;
 tmr = [];
+scnOn = false;            % the scripted scenario is playing
+scnEl = scn.el0;          % scripted leak reversal at the current step
+nextPulseS = Inf;         % simulated s of the next scripted dlPFC pulse
+nLong = round(scn.totalS * 1000 / longBinMs);
+longCnt = zeros(A, nLong);
+longEl = NaN(1, nLong);
+pulseLog = zeros(1, 0);   % simulated ms of the scripted pulses so far
+vid = [];
+vidSize = [];
+vidName = '';
+nextFrameMs = 0;
+iEl = find(strcmp({info.name}, 'VL_vACC_E'), 1);
+iD = find(strcmp(areaNames, 'dlPFC'), 1);
 
 fig = uifigure('Name', 'Two-area network: healthy vs depression-like', ...
     'Color', [1 1 1], 'Position', [40 40 1500 1000]);
 fig.DeleteFcn = @(~, ~) stopAndDeleteTimer();
-root = uigridlayout(fig, [4 1], 'RowHeight', {30, '1x', 44, 20}, ...
-    'Padding', [16 14 16 12], 'RowSpacing', 10, 'BackgroundColor', [1 1 1]);
+root = uigridlayout(fig, [6 1], 'RowHeight', {30, 46, '1x', 180, 36, 34}, ...
+    'Padding', [16 10 16 10], 'RowSpacing', 8, 'BackgroundColor', [1 1 1]);
 
 hdr = uigridlayout(root, [1 4], 'ColumnWidth', {'1x', 170, 170, 340}, ...
     'Padding', 0, 'ColumnSpacing', 10, 'BackgroundColor', [1 1 1]);
@@ -158,13 +184,27 @@ speedLbl = uilabel(hdr, 'Text', 'Simulated ms per real second: measuring', ...
     'HorizontalAlignment', 'right', 'FontSize', 12);
 speedLbl.Layout.Column = 4;
 
-main = uigridlayout(root, [5 2], 'RowHeight', {26, 240, 220, 190, 120}, ...
-    'ColumnWidth', {'1x', '1x'}, 'Padding', 0, 'RowSpacing', 12, ...
+tlG = uigridlayout(root, [1 2], 'ColumnWidth', {'1x', 430}, 'Padding', 0, ...
+    'ColumnSpacing', 12, 'BackgroundColor', [1 1 1]);
+tlG.Layout.Row = 2;
+axTL = uiaxes(tlG);
+axTL.Layout.Column = 1;
+phaseLbl = uilabel(tlG, 'Text', 'Manual mode. Press "Play treatment scenario".', ...
+    'FontSize', 12, 'FontWeight', 'bold', 'WordWrap', 'on');
+phaseLbl.Layout.Column = 2;
+
+main = uigridlayout(root, [5 2], 'RowHeight', {22, 160, 160, 120, 104}, ...
+    'ColumnWidth', {'1x', '1x'}, 'Padding', 0, 'RowSpacing', 8, ...
     'ColumnSpacing', 28, 'BackgroundColor', [1 1 1]);
-main.Layout.Row = 2;
+main.Layout.Row = 3;
+
+axL = uiaxes(root);
+axL.Layout.Row = 4;
 
 pauseBtn = [];
 resetBtn = [];
+playBtn = [];
+recChk = [];
 sld = cell(1, numel(info));
 ro = cell(1, numel(info));
 colTitle = cell(1, 2);
@@ -211,21 +251,26 @@ for c = 1:2
         tb.Layout.Row = 5;
         tb.Layout.Column = 1;
     else
-        ctrlG = uigridlayout(main, [2 2], 'RowHeight', {34, 76}, ...
+        ctrlG = uigridlayout(main, [2 2], 'RowHeight', {30, 66}, ...
             'ColumnWidth', {'1x', '1x'}, 'Padding', 0, 'RowSpacing', 8, ...
             'ColumnSpacing', 16, 'BackgroundColor', [1 1 1]);
         ctrlG.Layout.Row = 5;
         ctrlG.Layout.Column = 2;
-        btnG = uigridlayout(ctrlG, [1 2], 'ColumnWidth', {'1x', '1x'}, ...
+        btnG = uigridlayout(ctrlG, [1 4], 'ColumnWidth', {'1.7x', '1x', '1x', 120}, ...
             'Padding', 0, 'ColumnSpacing', 8, 'BackgroundColor', [1 1 1]);
         btnG.Layout.Row = 1;
         btnG.Layout.Column = [1 2];
+        playBtn = uibutton(btnG, 'Text', 'Play treatment scenario', ...
+            'FontWeight', 'bold', 'ButtonPushedFcn', @(~, ~) startRun(true));
+        playBtn.Layout.Column = 1;
         pauseBtn = uibutton(btnG, 'Text', 'Pause', ...
             'ButtonPushedFcn', @(~, ~) togglePause());
-        pauseBtn.Layout.Column = 1;
+        pauseBtn.Layout.Column = 2;
         resetBtn = uibutton(btnG, 'Text', 'Reset', ...
-            'ButtonPushedFcn', @(~, ~) startRun());
-        resetBtn.Layout.Column = 2;
+            'ButtonPushedFcn', @(~, ~) startRun(false));
+        resetBtn.Layout.Column = 3;
+        recChk = uicheckbox(btnG, 'Text', 'Record video', 'Value', false);
+        recChk.Layout.Column = 4;
         for i = 1:numel(info)
             [sld{i}, ro{i}] = sliderBlock(ctrlG, i, info(i).label, ...
                 [info(i).min info(i).max], initVal(i));
@@ -238,10 +283,10 @@ for c = 1:2
 end
 
 msgArea = uitextarea(root, 'Editable', 'off', 'Value', {'Starting.'}, 'FontSize', 11);
-msgArea.Layout.Row = 3;
-capLbl = uilabel(root, 'Text', caption, 'FontSize', 11, ...
-    'FontColor', [0.35 0.35 0.35]);
-capLbl.Layout.Row = 4;
+msgArea.Layout.Row = 5;
+capLbl = uilabel(root, 'Text', footer, 'Interpreter', 'html', 'FontSize', 11, ...
+    'FontColor', [0.25 0.25 0.25], 'WordWrap', 'on', 'VerticalAlignment', 'top');
+capLbl.Layout.Row = 6;
 
 % Static parts of the figure: atlas maps, neuron panels, trace axes.
 hiX = atlas.xyz(hi, 1);
@@ -319,20 +364,120 @@ for c = 1:2
     lg.AutoUpdate = 'off';
 end
 
+% Timeline bar: one block per phase and a moving cursor.
+hold(axTL, 'on');
+for k = 1:nPh
+    xs = scn.edgesS([k k + 1 k + 1 k]);
+    patch(axTL, xs, [0 0 1 1], phaseCol(k, :), 'EdgeColor', [0.55 0.55 0.55], ...
+        'PickableParts', 'none');
+    text(axTL, mean(scn.edgesS(k:k + 1)), 0.5, scn.names{k}, 'FontSize', 11, ...
+        'FontWeight', 'bold', 'HorizontalAlignment', 'center', 'Color', [0.15 0.15 0.15]);
+end
+tlCursor = line(axTL, [0 0], [0 1], 'Color', [0.1 0.1 0.1], 'LineWidth', 3, ...
+    'PickableParts', 'none');
+axTL.XLim = [0 scn.totalS];
+axTL.YLim = [0 1];
+axTL.YTick = [];
+axTL.XTick = scn.edgesS;
+axTL.XTickLabel = compose('%g s', scn.edgesS);
+axTL.Box = 'on';
+axTL.FontSize = 9;
+
+% Whole-scenario plot of the depression-like column.
+hold(axL, 'on');
+for k = 1:nPh
+    xs = scn.edgesS([k k + 1 k + 1 k]);
+    patch(axL, xs, [0 0 longYMax longYMax], phaseCol(k, :), 'EdgeColor', 'none', ...
+        'FaceAlpha', 0.75, 'PickableParts', 'none');
+    text(axL, scn.edgesS(k) + 0.4, longYMax * 0.93, ...
+        sprintf('%s: %s', scn.names{k}, scn.notes{k}), 'FontSize', 9, ...
+        'Color', [0.3 0.3 0.3], 'VerticalAlignment', 'top');
+end
+for k = 2:nPh
+    line(axL, scn.edgesS([k k]), [0 longYMax], 'Color', [0.35 0.35 0.35], ...
+        'LineWidth', 1, 'PickableParts', 'none');
+end
+lineL = gobjects(1, A);
+for a = 1:A
+    lineL(a) = line(axL, NaN, NaN, 'Color', areaCol(a, :), 'LineWidth', 1.6, ...
+        'PickableParts', 'none');
+end
+pulseMarks = line(axL, NaN, NaN, 'LineStyle', 'none', 'Marker', 'v', 'MarkerSize', 5, ...
+    'MarkerFaceColor', areaCol(iD, :), 'MarkerEdgeColor', 'none', 'PickableParts', 'none');
+axL.XLim = [0 scn.totalS];
+axL.YLim = [0 longYMax];
+axL.Box = 'off';
+axL.FontSize = 9;
+ylabel(axL, 'spikes/s per cell');
+axL.XTick = 0:10:scn.totalS;
+axL.XTickLabel = compose('%g s', axL.XTick);
+yyaxis(axL, 'right');
+lineEl = line(axL, NaN, NaN, 'Color', [0.3 0.3 0.3], 'LineStyle', '--', 'LineWidth', 1.3, ...
+    'PickableParts', 'none');
+axL.YLim = [info(iEl).min - 0.05, info(iEl).max + 0.05];
+axL.YColor = [0.3 0.3 0.3];
+ylabel(axL, 'leak reversal (mV)');
+yyaxis(axL, 'left');
+axL.YColor = [0.15 0.15 0.15];
+lgL = legend(axL, [lineL lineEl pulseMarks], ...
+    [areaNames, {'scripted leak reversal (right axis)', 'dlPFC pulse'}], ...
+    'Location', 'southoutside', 'Orientation', 'horizontal', 'Box', 'off');
+lgL.FontSize = 9;
+lgL.AutoUpdate = 'off';
+
 for c = 1:2
     for ax = [H(c).axTop, H(c).axSide, H(c).axN, H(c).axT]
         disableDefaultInteractivity(ax);
         ax.Toolbar.Visible = 'off';
     end
 end
+for ax = [axTL, axL]
+    disableDefaultInteractivity(ax);
+    ax.Toolbar.Visible = 'off';
+end
 
 tmr = timer('Name', 'depression-view', 'Tag', 'app.depressionView', ...
     'ExecutionMode', 'fixedSpacing', 'Period', tickPeriod, ...
     'BusyMode', 'drop', 'TimerFcn', @(~, ~) onTick());
-startRun();
+startRun(false);
+if any(strcmp(varargin, 'play'))
+    recChk.Value = any(strcmp(varargin, 'record'));
+    startRun(true);
+end
 
-    function startRun()
+    function startRun(play)
+        % play = true starts the scripted scenario from time zero; false is
+        % the manual mode with the sliders.
         stopTimer();
+        closeVideo();
+        scnOn = play;
+        if play
+            sld{iTau}.Value = min(max(scn.tau, info(iTau).min), info(iTau).max);
+            ro{iTau}.Text = fmt(sld{iTau}.Value);
+            sld{iEl}.Value = min(max(scn.el0, info(iEl).min), info(iEl).max);
+            ro{iEl}.Text = fmt(sld{iEl}.Value);
+            nextPulseS = scn.pulseEveryS;
+            playBtn.Text = 'Restart scenario';
+        else
+            nextPulseS = Inf;
+            playBtn.Text = 'Play treatment scenario';
+            phaseLbl.Text = 'Manual mode. Press "Play treatment scenario".';
+        end
+        scnEl = scn.el0;
+        setSlidersEnabled(~play);
+        longCnt(:) = 0;
+        longEl(:) = NaN;
+        pulseLog = zeros(1, 0);
+        nextFrameMs = 0;
+        tlCursor.XData = [0 0];
+        for a = 1:A
+            lineL(a).XData = NaN;
+            lineL(a).YData = NaN;
+        end
+        lineEl.XData = NaN;
+        lineEl.YData = NaN;
+        pulseMarks.XData = NaN;
+        pulseMarks.YData = NaN;
         for c = 1:2
             C(c).params = m.prepare(m.defaults(), seed);
             C(c).state = m.init(C(c).params, N);
@@ -358,7 +503,18 @@ startRun();
             end
         end
         speedLbl.Text = 'Simulated ms per real second: measuring';
-        showMsg({'Running.'});
+        if play
+            if recChk.Value
+                openVideo();
+            end
+            if isempty(vid)
+                showMsg({'Scenario running.'});
+            else
+                showMsg({sprintf('Scenario running. Recording to runs/%s', vidName)});
+            end
+        else
+            showMsg({'Running.'});
+        end
         redraw();
         startTimer();
     end
@@ -367,8 +523,95 @@ startRun();
         if failed
             return;
         end
-        pulseEnd(a) = stepCount * dt + pulseMs;
+        pulseAt(a, stepCount * dt, pulseMs);
         showMsg({sprintf('%s task pulse: %d ms in both columns.', areaNames{a}, pulseMs)});
+    end
+
+    function pulseAt(a, tMs, lenMs)
+        % The one place that switches a task pulse on, for the buttons and
+        % for the scripted scenario.
+        pulseEnd(a) = tMs + lenMs;
+    end
+
+    function setSlidersEnabled(on)
+        for i = 1:numel(info)
+            if on
+                sld{i}.Enable = 'on';
+            else
+                sld{i}.Enable = 'off';
+            end
+        end
+    end
+
+    function finishScenario()
+        % End of the script: keep everything on screen and hand back control.
+        stopTimer();
+        scnOn = false;
+        paused = true;
+        pauseBtn.Text = 'Resume';
+        playBtn.Text = 'Play treatment scenario';
+        setSlidersEnabled(true);
+        redraw();
+        closeVideo();
+        phaseLbl.Text = sprintf('Scenario finished at %g s.', scn.totalS);
+        if isempty(vidName)
+            showMsg({'Scenario finished. Resume continues in manual mode at the final values.'});
+        else
+            showMsg({sprintf('Scenario finished. Video saved to runs/%s', vidName)});
+        end
+    end
+
+    function openVideo()
+        vid = [];
+        vidSize = [];
+        vidName = '';
+        try
+            runsDir = fullfile(fileparts(fileparts(mfilename('fullpath'))), 'runs');
+            if ~isfolder(runsDir)
+                mkdir(runsDir);
+            end
+            name = ['treatment_' char(datetime('now', 'Format', 'yyyyMMdd_HHmmss')) '.mp4'];
+            v = VideoWriter(fullfile(runsDir, name), 'MPEG-4');
+            v.FrameRate = videoFps;
+            v.Quality = 90;
+            open(v);
+            vid = v;
+            vidName = name;
+            % A resize in the middle of a recording would change the frame size.
+            fig.Resize = 'off';
+        catch err
+            vid = [];
+            vidName = '';
+            recChk.Value = false;
+            showMsg({'Video recording is not available, playing without it:', err.message});
+        end
+    end
+
+    function writeVideoFrame()
+        fr = getframe(fig);
+        img = fr.cdata;
+        if isempty(vidSize)
+            % MPEG-4 needs even frame dimensions.
+            vidSize = 2 * floor([size(img, 1), size(img, 2)] / 2);
+        end
+        out = 255 * ones(vidSize(1), vidSize(2), 3, 'uint8');
+        h = min(vidSize(1), size(img, 1));
+        w = min(vidSize(2), size(img, 2));
+        out(1:h, 1:w, :) = img(1:h, 1:w, :);
+        writeVideo(vid, out);
+    end
+
+    function closeVideo()
+        if ~isempty(vid)
+            try
+                close(vid);
+            catch
+            end
+            vid = [];
+            if isvalid(fig)
+                fig.Resize = 'on';
+            end
+        end
     end
 
     function setPulseEnabled(on)
@@ -409,6 +652,7 @@ startRun();
             stopTimer();
             paused = true;
             pauseBtn.Text = 'Resume';
+            closeVideo();
             showMsg({'Stopped by an error:', err.message});
         end
     end
@@ -419,6 +663,22 @@ startRun();
         while toc(tb) < budget
             k = stepCount + nDone;
             tNow = k * dt;
+            if scnOn
+                tS = tNow / 1000;
+                if tS >= scn.totalS
+                    stepCount = stepCount + nDone;
+                    nDone = 0;
+                    finishScenario();
+                    return;
+                end
+                scnEl = scn.el(tS);
+                C(2).params.(info(iEl).name) = scnEl;
+                if tS >= nextPulseS
+                    pulseAt(iD, tNow, scn.pulseMs);
+                    pulseLog(end + 1) = tNow; %#ok<AGROW>
+                    nextPulseS = nextPulseS + scn.pulseEveryS;
+                end
+            end
             stim = double(tNow < pulseEnd);
             newS = cell(1, 2);
             spk = cell(1, 2);
@@ -435,7 +695,15 @@ startRun();
             for c = 1:2
                 C(c).state = newS{c};
                 C(c).lastSpk(spk{c}) = tNow;
-                C(c).cnt(:, mod(k, capRate) + 1) = accumarray(unitGroup, double(spk{c}), [G 1]);
+                gc = accumarray(unitGroup, double(spk{c}), [G 1]);
+                C(c).cnt(:, mod(k, capRate) + 1) = gc;
+                if c == 2 && scnOn
+                    b = floor(tNow / longBinMs) + 1;
+                    if b <= nLong
+                        longCnt(:, b) = longCnt(:, b) + gc(eGroup);
+                        longEl(b) = scnEl;
+                    end
+                end
             end
             nDone = nDone + 1;
         end
@@ -508,7 +776,37 @@ startRun();
         for c = 1:2
             colTitle{c}.Text = sprintf('%s,  t = %.2f s', colNames{c}, tNow / 1000);
         end
-        drawnow limitrate;
+        if scnOn
+            tS = min(tNow / 1000, scn.totalS);
+            ph = scn.phaseAt(tS);
+            tlCursor.XData = [tS tS];
+            phaseLbl.Text = sprintf('%s: %s.  Leak reversal %.3f mV', ...
+                scn.names{ph}, scn.notes{ph}, scnEl);
+            sld{iEl}.Value = min(max(scnEl, info(iEl).min), info(iEl).max);
+            ro{iEl}.Text = fmt(scnEl);
+        end
+        nb = min(nLong, floor(tNow / longBinMs));
+        if nb > 0 && any(~isnan(longEl(1:nb)))
+            xb = ((1:nb) - 0.5) * longBinMs / 1000;
+            for a = 1:A
+                r = longCnt(a, 1:nb) / (groupSize(eGroup(a)) * longBinMs * 1e-3);
+                lineL(a).XData = xb;
+                lineL(a).YData = movmean(r, round(1000 / longBinMs));
+            end
+            lineEl.XData = xb;
+            lineEl.YData = longEl(1:nb);
+            pulseMarks.XData = pulseLog / 1000;
+            pulseMarks.YData = repmat(longYMax * 0.06, size(pulseLog));
+        end
+        if isempty(vid)
+            drawnow limitrate;
+        else
+            drawnow;
+            if tNow >= nextFrameMs
+                writeVideoFrame();
+                nextFrameMs = nextFrameMs + videoEveryMs * max(1, ceil((tNow - nextFrameMs + 1e-9) / videoEveryMs));
+            end
+        end
     end
 
     function setParam(i, v)
@@ -534,6 +832,7 @@ startRun();
 
     function pauseRun(over)
         stopTimer();
+        closeVideo();
         paused = true;
         pauseBtn.Text = 'Resume';
         redraw();
@@ -549,6 +848,7 @@ startRun();
     function failSim(bad, tFail)
         failed = true;
         stopTimer();
+        closeVideo();
         paused = true;
         pauseBtn.Text = 'Resume';
         pauseBtn.Enable = 'off';
@@ -592,6 +892,7 @@ startRun();
     end
 
     function stopAndDeleteTimer()
+        closeVideo();
         if ~isempty(tmr) && isvalid(tmr)
             stopTimer();
             delete(tmr);
