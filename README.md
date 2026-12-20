@@ -97,3 +97,7 @@ The scenario uses 150 ms pulses, which puts the switching point at about -70.35 
 - Ramirez-Mahaluf JP, Roxin A, Mayberg HS, Compte A. A Computational Model of Major Depression: the Role of Glutamate Dysfunction on Cingulo-Frontal Network Dynamics. Cerebral Cortex. 2017.
 - The authors' code: ModelDB entry 240954. Used as a reference for parameter values, not copied.
 - Region positions: HCP-MMP atlas table from the MathWorks example "Graph Signal Processing and Brain Signal Analysis".
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The licence covers the code in this repository. It does not cover the paper, the authors' code or the MathWorks atlas table, none of which are included.
